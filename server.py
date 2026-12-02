@@ -473,7 +473,7 @@ Vérifie :
 2) Les commandes exécutées étaient-elles correctes et ont-elles réussi (code 0) ?
 3) Y a-t-il des erreurs, du contenu manquant ou des affirmations fausses ?
 
-Réponds en JSON strict : {"ok": true/false, "reason": "<raison courte si false>"}"""
+Réponds en JSON strict : {{"ok": true/false, "reason": "<raison courte si false>"}}"""
     raw = ollama_chat([{"role": "user", "content": prompt}], settings, cid=cid,
                       force_json=True, label="vérification")
     data = parse_json(raw) or {}
