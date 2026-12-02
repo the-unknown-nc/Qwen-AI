@@ -241,8 +241,25 @@ class StopRequested(Exception):
     pass
 
 
-def ollama_chat(messages, settings, cid=None, force_json=True, label=""):
-    payload = {
+# Schéma JSON strict pour les actions de l'agent (Ollama récent).
+ACTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "think": {"type": "string"},
+        "action": {"type": "string", "enum": [
+            "command", "write_file", "read_file",
+            "search_web", "search_images", "answer"]},
+        "command": {"type": "string"},
+        "path": {"type": "string"},
+        "content": {"type": "string"},
+        "query": {"type": "string"},
+    },
+    "required": ["action"],
+}
+
+
+def ollama_chat(messages, settings, cid=None, force_json=True, label="", schema=None):
+    payload_base = {
         "model": settings["model"],
         "messages": messages,
         "stream": True,
@@ -253,15 +270,37 @@ def ollama_chat(messages, settings, cid=None, force_json=True, label=""):
             "num_ctx": settings["num_ctx"],
         },
     }
-    if force_json:
-        payload["format"] = "json"
+    # Variantes de "format" essayées dans l'ordre : toutes les versions
+    # d'Ollama n'acceptent pas la même (schéma JSON, "json", aucune).
+    if schema is not None:
+        variants = [schema, "json", None]
+    elif force_json:
+        variants = ["json", None]
+    else:
+        variants = [None]
     stop = stop_event(cid) if cid else threading.Event()
-    try:
-        r = http.post(settings["ollama_host"].rstrip("/") + "/api/chat",
-                      json=payload, stream=True, timeout=600)
-        r.raise_for_status()
-    except Exception as e:
-        raise RuntimeError(f"Impossible de joindre Ollama ({e}). Vérifie que 'ollama serve' tourne.")
+    host = settings["ollama_host"].rstrip("/") + "/api/chat"
+    last_err = None
+    for fmt in variants:
+        payload = dict(payload_base)
+        if fmt is not None:
+            payload["format"] = fmt
+        try:
+            r = http.post(host, json=payload, stream=True, timeout=600)
+        except Exception as e:
+            raise RuntimeError(
+                f"Impossible de joindre Ollama ({e}). Vérifie que 'ollama serve' tourne.")
+        if r.status_code == 404:
+            raise RuntimeError(
+                f"Modèle introuvable : '{settings['model']}'. Lance : ollama pull {settings['model']}")
+        if r.status_code != 200:
+            last_err = r.text[:300]
+            print(f"[Qwen-AI] Ollama a refusé le format={type(fmt).__name__} : {last_err}")
+            r.close()
+            continue
+        break
+    else:
+        raise RuntimeError(f"Ollama refuse la requête : {last_err}")
     buf = []
     if cid:
         hub.emit(cid, "status", text=f"⏳ {label} — génération…")
@@ -278,6 +317,8 @@ def ollama_chat(messages, settings, cid=None, force_json=True, label=""):
         piece = (data.get("message") or {}).get("content", "")
         if piece:
             buf.append(piece)
+        if data.get("error"):
+            raise RuntimeError(f"Erreur Ollama : {data['error']}")
         if data.get("done"):
             break
     return "".join(buf).strip()
@@ -385,7 +426,7 @@ def agent_loop(chat, settings, cid):
         if stop_event(cid).is_set():
             raise StopRequested()
         raw = ollama_chat(messages, settings, cid=cid,
-                          force_json=True, label=f"étape {step+1}")
+                          force_json=True, label=f"étape {step+1}", schema=ACTION_SCHEMA)
         data = parse_json(raw)
         if data is None:
             messages.append({"role": "assistant", "content": raw})
