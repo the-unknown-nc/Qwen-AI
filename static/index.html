@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Qwen-AI</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="theme-dark font-system">
+
+<div id="app">
+  <aside id="sidebar">
+    <div class="sidebar-head">
+      <div class="logo">Qwen<span>-AI</span></div>
+      <button id="btn-new-chat" class="btn-new" title="Nouvelle session">＋ Nouvelle session</button>
+    </div>
+    <div id="chat-list" class="chat-list"></div>
+    <div class="sidebar-foot">Chats sauvegardés dans Desktop/Qwen/Chats</div>
+  </aside>
+
+  <main id="main">
+    <header id="topbar">
+      <button id="btn-toggle-sidebar" class="icon-btn" title="Menu">☰</button>
+      <div id="chat-title" class="chat-title">Nouvelle session</div>
+      <div class="top-actions">
+        <button id="btn-logs" class="icon-btn" title="Logs d'activité">📋 Logs</button>
+        <button id="btn-settings" class="icon-btn" title="Paramètres">⚙️ Paramètres</button>
+      </div>
+    </header>
+
+    <div id="status-bar" class="status-bar hidden"></div>
+
+    <div id="messages" class="messages"></div>
+
+    <footer id="composer">
+      <textarea id="input" rows="1" placeholder="Écris ton message… (Entrée pour envoyer, Maj+Entrée : nouvelle ligne)"></textarea>
+      <button id="btn-send" class="btn-send" title="Envoyer">➤</button>
+      <button id="btn-stop" class="btn-stop hidden" title="Stop">⏹</button>
+    </footer>
+
+    <div id="logs-panel" class="logs-panel hidden">
+      <div class="logs-head">
+        <span>Logs d'activité</span>
+        <button id="btn-clear-logs" class="icon-btn small">Vider</button>
+        <button id="btn-close-logs" class="icon-btn small">✕</button>
+      </div>
+      <div id="logs-body" class="logs-body"></div>
+    </div>
+  </main>
+</div>
+
+<!-- Paramètres -->
+<div id="modal-settings" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-head"><h2>⚙️ Paramètres</h2><button class="icon-btn close-modal" data-target="modal-settings">✕</button></div>
+    <div class="modal-body settings-grid">
+      <section>
+        <h3>Modèle & Ollama</h3>
+        <label>Nom du modèle<input id="s-model" type="text"></label>
+        <label>Hôte Ollama<input id="s-host" type="text"></label>
+        <div class="row2">
+          <label>Température<input id="s-temp" type="number" step="0.05" min="0" max="2"></label>
+          <label>Max tokens (sortie)<input id="s-num-predict" type="number" min="64"></label>
+        </div>
+        <label>Fenêtre de contexte (num_ctx)<input id="s-num-ctx" type="number" min="512" step="512"></label>
+        <div class="row2">
+          <label>Max d'étapes agent<input id="s-max-steps" type="number" min="1" max="50"></label>
+          <label>Tentatives de vérif.<input id="s-verify" type="number" min="0" max="5"></label>
+        </div>
+        <label>Timeout commande (s)<input id="s-timeout" type="number" min="5"></label>
+      </section>
+      <section>
+        <h3>Autorisations de l'agent</h3>
+        <label class="check"><input id="s-allow-commands" type="checkbox"> Autoriser l'exécution de commandes</label>
+        <label class="check"><input id="s-allow-write" type="checkbox"> Autoriser l'écriture de fichiers</label>
+        <label class="check"><input id="s-allow-net" type="checkbox"> Autoriser l'accès à internet (SafeSearch désactivé)</label>
+        <label class="check"><input id="s-think" type="checkbox"> Mode réflexion visible (think)</label>
+        <label class="check"><input id="s-auto-continue" type="checkbox"> Auto-continuation des commandes en chaîne</label>
+        <h3>Dossiers</h3>
+        <label>Workspace (commandes)<input id="s-workdir" type="text"></label>
+        <label>Chats sauvegardés<input id="s-chats-dir" type="text"></label>
+      </section>
+      <section>
+        <h3>Affichage</h3>
+        <label>Thème
+          <select id="s-theme">
+            <option value="dark">🌙 Sombre</option>
+            <option value="light">☀️ Clair</option>
+          </select>
+        </label>
+        <label>Police
+          <select id="s-font">
+            <option value="system">Système</option>
+            <option value="serif">Serif</option>
+            <option value="mono">Monospace</option>
+            <option value="rounded">Rounded</option>
+          </select>
+        </label>
+        <label>Taille du texte<input id="s-font-size" type="number" min="11" max="24"></label>
+      </section>
+    </div>
+    <div class="modal-foot">
+      <button id="btn-save-settings" class="btn-primary">💾 Enregistrer</button>
+    </div>
+  </div>
+</div>
+
+<!-- Prompt système (clic droit sur un chat) -->
+<div id="modal-sysprompt" class="modal hidden">
+  <div class="modal-box">
+    <div class="modal-head"><h2>🧠 Prompt système du chat</h2><button class="icon-btn close-modal" data-target="modal-sysprompt">✕</button></div>
+    <div class="modal-body">
+      <p class="hint">Définis comment l'IA doit se comporter dans cette conversation.</p>
+      <textarea id="sysprompt-text" rows="8" placeholder="Ex : Tu es un expert Python, réponds en français, sois concis…"></textarea>
+    </div>
+    <div class="modal-foot">
+      <button id="btn-save-sysprompt" class="btn-primary">💾 Enregistrer</button>
+    </div>
+  </div>
+</div>
+
+<!-- Sudo -->
+<div id="modal-sudo" class="modal hidden">
+  <div class="modal-box small">
+    <div class="modal-head"><h2>🔐 Mot de passe sudo</h2></div>
+    <div class="modal-body">
+      <p class="hint">L'agent veut exécuter une commande avec sudo :</p>
+      <code id="sudo-cmd" class="sudo-cmd"></code>
+      <input id="sudo-password" type="password" placeholder="Mot de passe" autocomplete="off">
+    </div>
+    <div class="modal-foot">
+      <button id="btn-sudo-cancel" class="btn-ghost">Annuler</button>
+      <button id="btn-sudo-ok" class="btn-primary">Valider</button>
+    </div>
+  </div>
+</div>
+
+<div id="context-menu" class="context-menu hidden"></div>
+<div id="toast" class="toast hidden"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
