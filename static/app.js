@@ -137,7 +137,18 @@ function ytCardHTML(b) {
     </div></a>`;
 }
 
-function renderMarkdown(md) {
+function normalizeHtmlImages(md) {
+  md = md.replace(/<img[^>]*>/gi, (tag) => {
+    const src = tag.match(/src\s*=\s*['"]([^'"]+)['"]/i);
+    if (!src) return "";
+    const alt = tag.match(/alt\s*=\s*['"]([^'"]*)['"]/i);
+    return `\n![${alt ? alt[1] : ""}](${src[1]})\n`;
+  });
+  return md.replace(/<br\s*\/?>/gi, "\n");
+}
+
+function renderMarkdown(mdRaw) {
+  const md = normalizeHtmlImages(mdRaw);
   const blocks = parseBlocks(md);
   let html = "";
   const media = [];

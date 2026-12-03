@@ -416,7 +416,7 @@ Règles :
 - Chaîne les actions : après chaque action tu reçois le résultat, puis tu continues jusqu'à ce que TOUT soit fait et propre.
 - Relis le résultat des commandes : s'il y a une erreur, corrige et relance.
 - Ne donne "answer" QUE quand la consigne est entièrement respectée.
-- Dans "answer" : Markdown propre, blocs de code, listes. Pour afficher une image, TOUJOURS au format image Markdown (jamais un simple lien) : ![description courte](url_de_l_image). Exemple : ![pomme rouge](https://exemple.com/pomme.jpg). Affiche AU MAXIMUM 3 images (ou le nombre exact demandé par l'utilisateur), les meilleures seulement. Pour une vidéo YouTube : mets simplement l'URL normale https://www.youtube.com/watch?v=... .
+- Dans "answer" : Markdown propre, blocs de code, listes. JAMAIS de HTML (pas de <img>, <br>, <div>...) : uniquement du Markdown. Pour afficher une image, TOUJOURS au format image Markdown (jamais un simple lien) : ![description courte](url_de_l_image). Exemple : ![pomme rouge](https://exemple.com/pomme.jpg). Affiche AU MAXIMUM 3 images (ou le nombre exact demandé par l'utilisateur), les meilleures seulement, et jamais 3 fois la même. Pour une vidéo YouTube : mets simplement l'URL normale https://www.youtube.com/watch?v=... .
 - Les chemins de fichiers sont relatifs au workspace sauf si l'utilisateur donne un chemin absolu.
 - Si l'utilisateur demande de chercher sur internet, utilise search_web / search_images et intègre les résultats dans la réponse finale.
 - Si une recherche (web ou images) échoue ou ne renvoie rien, réessaie avec d'autres mots-clés (en anglais de préférence) plutôt que d'abandonner. Ne dis jamais "je n'ai pas trouvé" avant d'avoir essayé 2 requêtes différentes.
@@ -543,10 +543,19 @@ def requested_image_count(user_message, default=3):
 
 
 def postprocess_answer(ans, max_images=3):
-    """Convertit les URLs d'images écrites en liens texte par le modèle en
-    markdown image ![titre](url) — le titre devient la légende de la carte
-    (pas de ligne orpheline). Au-delà de max_images, les images
+    """Convertit les URLs d'images écrites en liens texte ou en HTML par le
+    modèle en markdown image ![titre](url) — le titre devient la légende de la
+    carte (pas de ligne orpheline). Au-delà de max_images, les images
     supplémentaires restent en simples liens cliquables."""
+    def img_tag_to_md(m):
+        tag = m.group(0)
+        src = re.search(r"src\s*=\s*['\"]([^'\"]+)['\"]", tag, re.I)
+        if not src:
+            return ""
+        alt = re.search(r"alt\s*=\s*['\"]([^'\"]*)['\"]", tag, re.I)
+        return f"\n![{alt.group(1) if alt else ''}]({src.group(1)})\n"
+    ans = re.sub(r"<img[^>]*>", img_tag_to_md, ans, flags=re.I)
+    ans = re.sub(r"<br\s*/?>", "\n", ans, flags=re.I)
     out = []
     state = {"n": 0}
     IMG_MD = r'!\[[^\]]*\]\(\s*[^)]*?\s*\)'
