@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Qwen-AI : serveur agent local pour Ollama (Qwen2.5-VL) + interface web."""
+import html
 import json
 import os
 import queue
@@ -225,15 +226,71 @@ def ddg_images(query):
     s = http.Session()
     s.headers.update({"User-Agent": UA})
     r = s.get("https://duckduckgo.com/", params={"q": query, "kp": "-2"}, timeout=20)
-    m = re.search(r'vqd=["\']?([\d-]+)["\']?', r.text)
-    if not m:
-        return []
+    vqd = None
+    for pat in (r'vqd="([\d-]+)"', r"vqd='([\d-]+)'", r'vqd=([\d-]+)&'):
+        m = re.search(pat, r.text)
+        if m:
+            vqd = m.group(1)
+            break
+    if not vqd:
+        raise RuntimeError("token vqd introuvable sur DuckDuckGo")
     r2 = s.get("https://duckduckgo.com/i.js", params={
-        "l": "wt-wt", "o": "json", "q": query, "vqd": m.group(1),
+        "l": "wt-wt", "o": "json", "q": query, "vqd": vqd,
         "f": ",,,,", "p": "-1"}, timeout=20)
     data = r2.json()
-    return [{"url": it.get("image"), "title": it.get("title", ""), "width": it.get("width"),
-             "height": it.get("height")} for it in data.get("results", [])[:24]]
+    return [{"url": it.get("image"), "title": it.get("title", "")}
+            for it in data.get("results", []) if it.get("image")][:24]
+
+
+def bing_images(query):
+    s = http.Session()
+    s.headers.update({"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"})
+    s.cookies.set("SRCHHPGUSR", "ADLT=OFF", domain=".bing.com")
+    r = s.get("https://www.bing.com/images/search",
+              params={"q": query, "adlt": "off", "form": "HDRSC2"}, timeout=20)
+    results = []
+    for m in re.finditer(r'm="([^"]+)"', r.text):
+        try:
+            data = json.loads(html.unescape(m.group(1)))
+            if data.get("murl"):
+                results.append({"url": data["murl"], "title": data.get("t", "")})
+        except Exception:
+            continue
+    if not results:
+        for m in re.finditer(r'"murl":"(https?://[^"]+)"', r.text):
+            results.append({"url": m.group(1).replace("\\u0026", "&"), "title": ""})
+    return results[:24]
+
+
+def wikimedia_images(query):
+    r = http.get("https://commons.wikimedia.org/w/api.php", params={
+        "action": "query", "format": "json", "generator": "search",
+        "gsrsearch": f"filetype:bitmap {query}", "gsrlimit": 20,
+        "gsrnamespace": 6, "prop": "imageinfo", "iiprop": "url|size",
+        "iiurlwidth": 400}, timeout=20, headers={"User-Agent": UA})
+    pages = r.json().get("query", {}).get("pages", {})
+    out = []
+    for p in sorted(pages.values(), key=lambda x: x.get("index", 99)):
+        ii = (p.get("imageinfo") or [{}])[0]
+        if ii.get("url"):
+            out.append({"url": ii.get("thumburl") or ii["url"],
+                        "title": p.get("title", "").replace("File:", "")})
+    return out[:24]
+
+
+def search_images_multi(query):
+    providers = (("DuckDuckGo", ddg_images), ("Bing", bing_images),
+                 ("Wikimedia Commons", wikimedia_images))
+    errors = []
+    for name, fn in providers:
+        try:
+            res = fn(query)
+            if res:
+                return name, res, errors
+            errors.append(f"{name}: 0 résultat")
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+    return None, [], errors
 
 
 # ---------------------------------------------------------------- ollama
@@ -358,6 +415,7 @@ Règles :
 - Dans "answer" : Markdown propre, blocs de code, listes. Pour afficher des images : ![description](url). Pour une vidéo YouTube : mets simplement l'URL normale https://www.youtube.com/watch?v=... .
 - Les chemins de fichiers sont relatifs au workspace sauf si l'utilisateur donne un chemin absolu.
 - Si l'utilisateur demande de chercher sur internet, utilise search_web / search_images et intègre les résultats dans la réponse finale.
+- Si une recherche (web ou images) échoue ou ne renvoie rien, réessaie avec d'autres mots-clés (en anglais de préférence) plutôt que d'abandonner. Ne dis jamais "je n'ai pas trouvé" avant d'avoir essayé 2 requêtes différentes.
 - Le champ "think" contient ta réflexion (plan, vérification) : sois bref mais utile.
 """
 
@@ -404,16 +462,18 @@ def tool_observation(action, data, settings, cid):
     if a == "search_images":
         if not settings["allow_internet"]:
             return "Permission refusée : internet désactivé dans les paramètres."
-        try:
-            res = ddg_images(data.get("query", ""))
-            if not res:
-                return "Aucune image trouvée."
-            lines = [f"- {r['title']} : {r['url']}" for r in res]
-            hub.emit(cid, "images_found", images=[r["url"] for r in res if r["url"]])
-            return ("Images trouvées (SafeSearch désactivé). Intègre celles que tu veux dans "
-                    "ta réponse finale avec ![titre](url) :\n" + "\n".join(lines))
-        except Exception as e:
-            return f"Erreur de recherche d'images : {e}"
+        provider, res, errors = search_images_multi(data.get("query", ""))
+        if not res:
+            hub.emit(cid, "log", level="error",
+                     text=f"🔎 Recherche images échouée : {' | '.join(errors)}")
+            return ("Aucune image trouvée. Erreurs : " + " ; ".join(errors) +
+                    ". Réessaie avec d'autres mots-clés (en anglais de préférence).")
+        hub.emit(cid, "log", level="out",
+                 text=f"🔎 {len(res)} images trouvées via {provider} (SafeSearch désactivé)")
+        lines = [f"- {r['title']} : {r['url']}" for r in res]
+        hub.emit(cid, "images_found", images=[r["url"] for r in res if r["url"]])
+        return (f"Images trouvées via {provider} (SafeSearch désactivé). Intègre celles que tu "
+                "veux dans ta réponse finale avec ![titre](url) :\n" + "\n".join(lines))
     return f"Action inconnue : {a}"
 
 
