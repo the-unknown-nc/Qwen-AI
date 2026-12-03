@@ -92,6 +92,8 @@ hub = Hub()
 # ---------------------------------------------------------------- stops
 STOPS = {}
 STOPS_LOCK = threading.Lock()
+BUSY_CHATS = set()
+BUSY_LOCK = threading.Lock()
 
 
 def stop_event(cid):
@@ -412,7 +414,7 @@ Règles :
 - Chaîne les actions : après chaque action tu reçois le résultat, puis tu continues jusqu'à ce que TOUT soit fait et propre.
 - Relis le résultat des commandes : s'il y a une erreur, corrige et relance.
 - Ne donne "answer" QUE quand la consigne est entièrement respectée.
-- Dans "answer" : Markdown propre, blocs de code, listes. Pour afficher des images : ![description](url). Pour une vidéo YouTube : mets simplement l'URL normale https://www.youtube.com/watch?v=... .
+- Dans "answer" : Markdown propre, blocs de code, listes. Pour afficher une image, TOUJOURS au format image Markdown (jamais un simple lien) : ![description courte](url_de_l_image). Exemple : ![pomme rouge](https://exemple.com/pomme.jpg). Pour une vidéo YouTube : mets simplement l'URL normale https://www.youtube.com/watch?v=... .
 - Les chemins de fichiers sont relatifs au workspace sauf si l'utilisateur donne un chemin absolu.
 - Si l'utilisateur demande de chercher sur internet, utilise search_web / search_images et intègre les résultats dans la réponse finale.
 - Si une recherche (web ou images) échoue ou ne renvoie rien, réessaie avec d'autres mots-clés (en anglais de préférence) plutôt que d'abandonner. Ne dis jamais "je n'ai pas trouvé" avant d'avoir essayé 2 requêtes différentes.
@@ -516,6 +518,40 @@ def agent_loop(chat, settings, cid):
     return answer, trace
 
 
+IMG_EXT = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".avif", ".jfif")
+
+
+def is_image_url(u):
+    path = u.split("?", 1)[0].split("#", 1)[0]
+    return path.lower().endswith(IMG_EXT)
+
+
+def postprocess_answer(ans):
+    """Convertit les URLs d'images écrites en liens texte par le modèle en
+    markdown image ![titre](url), quel que soit le format utilisé."""
+    out = []
+    for line in ans.split("\n"):
+        t = line.strip()
+        m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?\[([^\]]*)\]\((https?://[^)\s]+)\)\s*:?\s*$', t)
+        if m and is_image_url(m.group(2)):
+            out.append(f"![{m.group(1)}]({m.group(2)})")
+            continue
+        m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*<(https?://[^\s<>]+)>\s*$', t)
+        if m and is_image_url(m.group(2)):
+            out.append(f"![{m.group(1).strip() or 'image'}]({m.group(2)})")
+            continue
+        m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*(https?://\S+?)\s*$', t)
+        if m and is_image_url(m.group(2)):
+            out.append(f"![{m.group(1).strip() or 'image'}]({m.group(2).rstrip('.,;)')})")
+            continue
+        m = re.match(r'^(?:[-*]\s*)?(https?://\S+?)\s*$', t)
+        if m and is_image_url(m.group(1)):
+            out.append(f"![]({m.group(1)})")
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def verify_answer(user_request, answer, trace, settings, cid):
     prompt = f"""Tu es un contrôleur qualité strict. Vérifie la réponse d'un agent.
 
@@ -571,6 +607,7 @@ def run_task(cid, user_message):
                         f"{reason}. Reprends depuis le début, corrige les problèmes et respecte "
                         f"exactement la consigne : {user_message}")
 
+        answer = postprocess_answer(answer)
         chat["messages"].append({"role": "assistant", "content": answer})
         save_chat(chat)
         hub.emit(cid, "answer", content=answer)
@@ -582,6 +619,8 @@ def run_task(cid, user_message):
         hub.emit(cid, "error", message=str(e))
         hub.emit(cid, "stopped")
     finally:
+        with BUSY_LOCK:
+            BUSY_CHATS.discard(cid)
         hub.emit(cid, "busy", busy=False)
 
 
@@ -643,6 +682,10 @@ def send_route(cid):
     msg = (data.get("message") or "").strip()
     if not msg:
         return jsonify({"error": "message vide"}), 400
+    with BUSY_LOCK:
+        if cid in BUSY_CHATS:
+            return jsonify({"error": "Une génération est déjà en cours dans ce chat."}), 409
+        BUSY_CHATS.add(cid)
     with STOPS_LOCK:
         STOPS[cid] = threading.Event()
     threading.Thread(target=run_task, args=(cid, msg), daemon=True).start()

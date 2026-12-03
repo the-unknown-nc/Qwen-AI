@@ -22,6 +22,10 @@ function toast(msg, ms = 2600) {
 function esc(s) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
+function isImgUrl(u) {
+  const p = (u || "").split("?")[0].split("#")[0];
+  return /\.(jpe?g|png|gif|webp|bmp|svg|avif|jfif)$/i.test(p);
+}
 function logLine(level, text) {
   const body = $("#logs-body");
   const div = document.createElement("div");
@@ -65,6 +69,14 @@ function parseBlocks(md) {
     }
     const img = line.trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (img) { blocks.push({ type: "image", alt: img[1], url: img[2] }); i++; continue; }
+    const mdImgLink = line.trim().match(/^(?:[-*]\s*)?(?:\d+[.)]\s*)?\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)\s*:?\s*$/);
+    if (mdImgLink && isImgUrl(mdImgLink[2])) { blocks.push({ type: "image", alt: mdImgLink[1], url: mdImgLink[2] }); i++; continue; }
+    const titleUrl = line.trim().match(/^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*<(https?:\/\/[^\s<>]+)>\s*$/);
+    if (titleUrl && isImgUrl(titleUrl[2])) { blocks.push({ type: "image", alt: titleUrl[1], url: titleUrl[2] }); i++; continue; }
+    const titleUrl2 = line.trim().match(/^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*(https?:\/\/\S+?)\s*$/);
+    if (titleUrl2 && isImgUrl(titleUrl2[2])) { blocks.push({ type: "image", alt: titleUrl2[1], url: titleUrl2[2].replace(/[.,;)]$/, "") }); i++; continue; }
+    const bareImg = line.trim().match(/^(?:[-*]\s*)?(https?:\/\/\S+?)\s*$/);
+    if (bareImg && isImgUrl(bareImg[1])) { blocks.push({ type: "image", alt: "", url: bareImg[1] }); i++; continue; }
     const yt = line.trim().match(/https?:\/\/(?:www\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)([\w-]{11})\S*/);
     if (yt && line.trim().startsWith("http")) { blocks.push({ type: "youtube", vid: yt[1] }); i++; continue; }
     if (/^#{1,3}\s/.test(line)) { blocks.push({ type: "h", level: line.match(/^#+/)[0].length, text: line.replace(/^#+\s*/, "") }); i++; continue; }
@@ -283,7 +295,16 @@ async function send() {
   inputEl.style.height = "auto";
   addMessage("user", text);
   addAiPlaceholder();
-  await api(`/api/chats/${currentChat}/send`, { method: "POST", body: { message: text } });
+  const r = await fetch(`/api/chats/${currentChat}/send`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message: text }),
+  });
+  if (r.status === 409) {
+    toast("Une génération est déjà en cours ⏳ (bouton Stop pour interrompre)");
+    document.querySelectorAll(".msg.ai .bubble").forEach((b) => {
+      if (b.innerHTML.includes("Travail en cours")) b.parentElement.remove();
+    });
+  }
 }
 
 stopBtn.onclick = async () => {
