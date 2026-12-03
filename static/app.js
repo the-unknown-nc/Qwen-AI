@@ -99,7 +99,26 @@ function parseBlocks(md) {
     while (i < lines.length && lines[i].trim() !== "" && !/^(#{1,3}\s|```|\s*[-*]\s|\s*\d+\.\s|>)/.test(lines[i])) {
       para.push(lines[i]); i++;
     }
-    blocks.push({ type: "p", text: para.join("\n") });
+    const text = para.join("\n");
+    if (/!\[[^\]]*\]\(\s*[^)]*?\s*\)/.test(text)) {
+      for (const ln of text.split("\n")) {
+        const parts = ln.split(/(!\[[^\]]*\]\(\s*[^)]*?\s*\))/);
+        let buf = [];
+        for (const part of parts) {
+          const im = part.match(/^!\[([^\]]*)\]\(\s*([^)]*?)\s*\)$/);
+          if (im && im[2]) {
+            if (buf.join("").trim()) blocks.push({ type: "p", text: buf.join("\n") });
+            buf = [];
+            blocks.push({ type: "image", alt: im[1], url: im[2] });
+          } else {
+            buf.push(part);
+          }
+        }
+        if (buf.join("").trim()) blocks.push({ type: "p", text: buf.join("\n") });
+      }
+    } else {
+      blocks.push({ type: "p", text });
+    }
   }
   return blocks;
 }

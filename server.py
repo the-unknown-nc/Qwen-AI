@@ -94,6 +94,7 @@ STOPS = {}
 STOPS_LOCK = threading.Lock()
 BUSY_CHATS = set()
 BUSY_LOCK = threading.Lock()
+IMAGES_FOUND = {}
 
 
 def stop_event(cid):
@@ -473,9 +474,15 @@ def tool_observation(action, data, settings, cid):
         hub.emit(cid, "log", level="out",
                  text=f"🔎 {len(res)} images trouvées via {provider} (SafeSearch désactivé)")
         lines = [f"- {r['title']} : {r['url']}" for r in res]
-        hub.emit(cid, "images_found", images=[r["url"] for r in res if r["url"]])
+        urls = [r["url"] for r in res if r.get("url")]
+        for u in urls:
+            if u not in IMAGES_FOUND.get(cid, []):
+                IMAGES_FOUND.setdefault(cid, []).append(u)
+        hub.emit(cid, "images_found", images=urls)
         return (f"Images trouvées via {provider} (SafeSearch désactivé). Intègre celles que tu "
-                "veux dans ta réponse finale avec ![titre](url) :\n" + "\n".join(lines))
+                "veux dans ta réponse finale en recopiant l'URL complète EXACTEMENT, "
+                "au format image Markdown : ![titre](url_complet). Ne remplace jamais l'URL "
+                "par un mot.:\n" + "\n".join(lines))
     return f"Action inconnue : {a}"
 
 
@@ -582,6 +589,7 @@ def run_task(cid, user_message):
     try:
         hub.emit(cid, "busy", busy=True)
         stop_event(cid).clear()
+        IMAGES_FOUND[cid] = []
         chat["messages"].append({"role": "user", "content": user_message})
         if chat.get("title", "Sans titre") in ("Nouvelle session", "Sans titre", ""):
             chat["title"] = user_message.strip()[:48] or "Sans titre"
@@ -608,6 +616,10 @@ def run_task(cid, user_message):
                         f"exactement la consigne : {user_message}")
 
         answer = postprocess_answer(answer)
+        if "![" not in answer and IMAGES_FOUND.get(cid):
+            answer += "\n\n" + "\n".join(f"![]({u})" for u in IMAGES_FOUND[cid][:8])
+            hub.emit(cid, "log", level="warn",
+                     text="🖼 Aucune image dans la réponse : galerie ajoutée automatiquement.")
         chat["messages"].append({"role": "assistant", "content": answer})
         save_chat(chat)
         hub.emit(cid, "answer", content=answer)
