@@ -95,6 +95,7 @@ STOPS_LOCK = threading.Lock()
 BUSY_CHATS = set()
 BUSY_LOCK = threading.Lock()
 IMAGES_FOUND = {}
+IMAGES_QUERY = {}
 
 
 def stop_event(cid):
@@ -474,6 +475,7 @@ def tool_observation(action, data, settings, cid):
         hub.emit(cid, "log", level="out",
                  text=f"🔎 {len(res)} images trouvées via {provider} (SafeSearch désactivé)")
         lines = [f"- {r['title']} : {r['url']}" for r in res]
+        IMAGES_QUERY[cid] = data.get("query", "")
         urls = [r["url"] for r in res if r.get("url")]
         for u in urls:
             if u not in IMAGES_FOUND.get(cid, []):
@@ -542,35 +544,53 @@ def requested_image_count(user_message, default=3):
 
 def postprocess_answer(ans, max_images=3):
     """Convertit les URLs d'images écrites en liens texte par le modèle en
-    markdown image ![titre](url). Au-delà de max_images, les images
+    markdown image ![titre](url) — le titre devient la légende de la carte
+    (pas de ligne orpheline). Au-delà de max_images, les images
     supplémentaires restent en simples liens cliquables."""
     out = []
-    count = 0
+    state = {"n": 0}
+    IMG_MD = r'!\[[^\]]*\]\(\s*[^)]*?\s*\)'
+
+    def emit(title, url):
+        state["n"] += 1
+        if state["n"] <= max_images:
+            out.append(f"![{title or 'image'}]({url})")
+        else:
+            out.append(f"- [{title or url}]({url})")
+
     for line in ans.split("\n"):
         t = line.strip()
-        url = None
-        title = ""
+        m = re.fullmatch(rf'(?:[-*]\s*)?({IMG_MD})', t)
+        if m:
+            m2 = re.match(r'!\[([^\]]*)\]\(\s*([^)]*?)\s*\)', m.group(1))
+            if m2 and m2.group(2):
+                emit(m2.group(1), m2.group(2))
+                continue
+        m = re.match(rf'^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.*?)\s*[:\u2013-]?\s*({IMG_MD})\s*$', t)
+        if m:
+            rest = (m.group(1) or "").strip()
+            m2 = re.match(r'!\[([^\]]*)\]\(\s*([^)]*?)\s*\)', m.group(2))
+            if m2 and m2.group(2):
+                title = "" if (not rest or rest.endswith(":") or rest.endswith("\u2013")) else rest.rstrip(":\u2013 ").strip()
+                emit(title or m2.group(1) or "image", m2.group(2))
+                continue
         m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?\[([^\]]*)\]\((https?://[^)\s]+)\)\s*:?\s*$', t)
         if m and is_image_url(m.group(2)):
-            title, url = m.group(1), m.group(2)
-        else:
-            m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*<(https?://[^\s<>]+)>\s*$', t)
-            if m and is_image_url(m.group(2)):
-                title, url = m.group(1).strip(), m.group(2)
-            else:
-                m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*(https?://\S+?)\s*$', t)
-                if m and is_image_url(m.group(2)):
-                    title, url = m.group(1).strip(), m.group(2).rstrip(".,;)")
-                else:
-                    m = re.match(r'^(?:[-*]\s*)?(https?://\S+?)\s*$', t)
-                    if m and is_image_url(m.group(1)):
-                        title, url = "", m.group(1)
-        if url is not None:
-            count += 1
-            if count <= max_images:
-                out.append(f"![{title or 'image'}]({url})")
-            else:
-                out.append(f"- [{title or url}]({url})")
+            emit(m.group(1), m.group(2))
+            continue
+        m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*<(https?://[^\s<>]+)>\s*$', t)
+        if m and is_image_url(m.group(2)):
+            rest = m.group(1).strip()
+            emit("" if (not rest or rest.endswith(":")) else rest.rstrip(": ").strip(), m.group(2))
+            continue
+        m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*(https?://\S+?)\s*$', t)
+        if m and is_image_url(m.group(2)):
+            rest = m.group(1).strip()
+            emit("" if (not rest or rest.endswith(":")) else rest.rstrip(": ").strip(), m.group(2).rstrip(".,;)"))
+            continue
+        m = re.match(r'^(?:[-*]\s*)?(https?://\S+?)\s*$', t)
+        if m and is_image_url(m.group(1)):
+            emit("", m.group(1))
             continue
         out.append(line)
     return "\n".join(out)
@@ -638,6 +658,13 @@ def run_task(cid, user_message):
             answer += "\n\n" + "\n".join(f"![]({u})" for u in IMAGES_FOUND[cid][:max_imgs])
             hub.emit(cid, "log", level="warn",
                      text="🖼 Aucune image dans la réponse : galerie ajoutée automatiquement.")
+        if "![" in answer:
+            before = answer.split("![", 1)[0].strip()
+            if not before:
+                n = answer.count("![")
+                q = (IMAGES_QUERY.get(cid) or "").strip()
+                intro = f"Voici {n} image{'s' if n > 1 else ''}" + (f" de {q}" if q else "") + " :"
+                answer = intro + "\n\n" + answer
         chat["messages"].append({"role": "assistant", "content": answer})
         save_chat(chat)
         hub.emit(cid, "answer", content=answer)

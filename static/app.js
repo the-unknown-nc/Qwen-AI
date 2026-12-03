@@ -149,10 +149,14 @@ function renderMarkdown(md) {
   };
   const extractImgs = (text) => {
     const imgs = [];
-    const t = text.replace(/!\[([^\]]*)\]\(\s*([^)]*?)\s*\)/g, (m, alt, url) => {
+    let t = text.replace(/!\[([^\]]*)\]\(\s*([^)]*?)\s*\)/g, (m, alt, url) => {
       if (url) { imgs.push({ alt, url }); return ""; }
       return m;
     });
+    if (imgs.length) {
+      const s = t.trim();
+      if (!s || /[:\u2013-]\s*$/.test(s)) t = "";
+    }
     return { t, imgs };
   };
   for (const b of blocks) {
@@ -163,26 +167,28 @@ function renderMarkdown(md) {
     } else if (b.type === "h") {
       html += `<h${b.level + 1}>${renderInline(esc(b.text))}</h${b.level + 1}>`;
     } else if (b.type === "ul") {
-      html += `<ul>${b.items.map((it) => {
+      const lis = b.items.map((it) => {
         const { t, imgs } = extractImgs(it);
         imgs.forEach((im) => addMedia(mediaCardHTML(im), im.url));
-        return `<li>${renderInline(esc(t))}</li>`;
-      }).join("")}</ul>`;
+        return t.trim() ? `<li>${renderInline(esc(t))}</li>` : "";
+      }).join("");
+      if (lis) html += `<ul>${lis}</ul>`;
     } else if (b.type === "ol") {
-      html += `<ol>${b.items.map((it) => {
+      const lis = b.items.map((it) => {
         const { t, imgs } = extractImgs(it);
         imgs.forEach((im) => addMedia(mediaCardHTML(im), im.url));
-        return `<li>${renderInline(esc(t))}</li>`;
-      }).join("")}</ol>`;
+        return t.trim() ? `<li>${renderInline(esc(t))}</li>` : "";
+      }).join("");
+      if (lis) html += `<ol>${lis}</ol>`;
     } else if (b.type === "quote") {
       const { t, imgs } = extractImgs(b.text);
       imgs.forEach((im) => addMedia(mediaCardHTML(im), im.url));
-      html += `<blockquote>${renderInline(esc(t))}</blockquote>`;
+      if (t.trim()) html += `<blockquote>${renderInline(esc(t))}</blockquote>`;
     } else {
       for (const l of b.text.split("\n")) {
         const { t, imgs } = extractImgs(l);
         imgs.forEach((im) => addMedia(mediaCardHTML(im), im.url));
-        html += `<p>${renderInline(esc(t))}</p>`;
+        if (t.trim()) html += `<p>${renderInline(esc(t))}</p>`;
       }
     }
   }
