@@ -415,7 +415,7 @@ Règles :
 - Chaîne les actions : après chaque action tu reçois le résultat, puis tu continues jusqu'à ce que TOUT soit fait et propre.
 - Relis le résultat des commandes : s'il y a une erreur, corrige et relance.
 - Ne donne "answer" QUE quand la consigne est entièrement respectée.
-- Dans "answer" : Markdown propre, blocs de code, listes. Pour afficher une image, TOUJOURS au format image Markdown (jamais un simple lien) : ![description courte](url_de_l_image). Exemple : ![pomme rouge](https://exemple.com/pomme.jpg). Pour une vidéo YouTube : mets simplement l'URL normale https://www.youtube.com/watch?v=... .
+- Dans "answer" : Markdown propre, blocs de code, listes. Pour afficher une image, TOUJOURS au format image Markdown (jamais un simple lien) : ![description courte](url_de_l_image). Exemple : ![pomme rouge](https://exemple.com/pomme.jpg). Affiche AU MAXIMUM 3 images (ou le nombre exact demandé par l'utilisateur), les meilleures seulement. Pour une vidéo YouTube : mets simplement l'URL normale https://www.youtube.com/watch?v=... .
 - Les chemins de fichiers sont relatifs au workspace sauf si l'utilisateur donne un chemin absolu.
 - Si l'utilisateur demande de chercher sur internet, utilise search_web / search_images et intègre les résultats dans la réponse finale.
 - Si une recherche (web ou images) échoue ou ne renvoie rien, réessaie avec d'autres mots-clés (en anglais de préférence) plutôt que d'abandonner. Ne dis jamais "je n'ai pas trouvé" avant d'avoir essayé 2 requêtes différentes.
@@ -533,27 +533,44 @@ def is_image_url(u):
     return path.lower().endswith(IMG_EXT)
 
 
-def postprocess_answer(ans):
+def requested_image_count(user_message, default=3):
+    m = re.search(r'(\d+)\s*(?:image|photo|picture|img|dessin|visuel)', user_message.lower())
+    if m:
+        return max(1, min(int(m.group(1)), 12))
+    return default
+
+
+def postprocess_answer(ans, max_images=3):
     """Convertit les URLs d'images écrites en liens texte par le modèle en
-    markdown image ![titre](url), quel que soit le format utilisé."""
+    markdown image ![titre](url). Au-delà de max_images, les images
+    supplémentaires restent en simples liens cliquables."""
     out = []
+    count = 0
     for line in ans.split("\n"):
         t = line.strip()
+        url = None
+        title = ""
         m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?\[([^\]]*)\]\((https?://[^)\s]+)\)\s*:?\s*$', t)
         if m and is_image_url(m.group(2)):
-            out.append(f"![{m.group(1)}]({m.group(2)})")
-            continue
-        m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*<(https?://[^\s<>]+)>\s*$', t)
-        if m and is_image_url(m.group(2)):
-            out.append(f"![{m.group(1).strip() or 'image'}]({m.group(2)})")
-            continue
-        m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*(https?://\S+?)\s*$', t)
-        if m and is_image_url(m.group(2)):
-            out.append(f"![{m.group(1).strip() or 'image'}]({m.group(2).rstrip('.,;)')})")
-            continue
-        m = re.match(r'^(?:[-*]\s*)?(https?://\S+?)\s*$', t)
-        if m and is_image_url(m.group(1)):
-            out.append(f"![]({m.group(1)})")
+            title, url = m.group(1), m.group(2)
+        else:
+            m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*<(https?://[^\s<>]+)>\s*$', t)
+            if m and is_image_url(m.group(2)):
+                title, url = m.group(1).strip(), m.group(2)
+            else:
+                m = re.match(r'^(?:[-*]\s*)?(?:\d+[.)]\s*)?(.{0,150}?)\s*[:\u2013-]\s*(https?://\S+?)\s*$', t)
+                if m and is_image_url(m.group(2)):
+                    title, url = m.group(1).strip(), m.group(2).rstrip(".,;)")
+                else:
+                    m = re.match(r'^(?:[-*]\s*)?(https?://\S+?)\s*$', t)
+                    if m and is_image_url(m.group(1)):
+                        title, url = "", m.group(1)
+        if url is not None:
+            count += 1
+            if count <= max_images:
+                out.append(f"![{title or 'image'}]({url})")
+            else:
+                out.append(f"- [{title or url}]({url})")
             continue
         out.append(line)
     return "\n".join(out)
@@ -615,9 +632,10 @@ def run_task(cid, user_message):
                         f"{reason}. Reprends depuis le début, corrige les problèmes et respecte "
                         f"exactement la consigne : {user_message}")
 
-        answer = postprocess_answer(answer)
+        max_imgs = requested_image_count(user_message)
+        answer = postprocess_answer(answer, max_images=max_imgs)
         if "![" not in answer and IMAGES_FOUND.get(cid):
-            answer += "\n\n" + "\n".join(f"![]({u})" for u in IMAGES_FOUND[cid][:8])
+            answer += "\n\n" + "\n".join(f"![]({u})" for u in IMAGES_FOUND[cid][:max_imgs])
             hub.emit(cid, "log", level="warn",
                      text="🖼 Aucune image dans la réponse : galerie ajoutée automatiquement.")
         chat["messages"].append({"role": "assistant", "content": answer})

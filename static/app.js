@@ -140,29 +140,53 @@ function ytCardHTML(b) {
 function renderMarkdown(md) {
   const blocks = parseBlocks(md);
   let html = "";
-  let media = [];
-  const flush = () => {
-    if (media.length) { html += `<div class="media-row">${media.join("")}</div>`; media = []; }
+  const media = [];
+  const seen = new Set();
+  const addMedia = (cardHtml, key) => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    media.push(cardHtml);
+  };
+  const extractImgs = (text) => {
+    const imgs = [];
+    const t = text.replace(/!\[([^\]]*)\]\(\s*([^)]*?)\s*\)/g, (m, alt, url) => {
+      if (url) { imgs.push({ alt, url }); return ""; }
+      return m;
+    });
+    return { t, imgs };
   };
   for (const b of blocks) {
-    if (b.type === "image") { media.push(mediaCardHTML(b)); continue; }
-    if (b.type === "youtube") { media.push(ytCardHTML(b)); continue; }
-    flush();
+    if (b.type === "image") { addMedia(mediaCardHTML(b), b.url); continue; }
+    if (b.type === "youtube") { addMedia(ytCardHTML(b), "yt:" + b.vid); continue; }
     if (b.type === "code") {
       html += `<pre><code data-lang="${esc(b.lang)}">${esc(b.code)}</code></pre>`;
     } else if (b.type === "h") {
       html += `<h${b.level + 1}>${renderInline(esc(b.text))}</h${b.level + 1}>`;
     } else if (b.type === "ul") {
-      html += `<ul>${b.items.map((it) => `<li>${renderInline(esc(it))}</li>`).join("")}</ul>`;
+      html += `<ul>${b.items.map((it) => {
+        const { t, imgs } = extractImgs(it);
+        imgs.forEach((im) => addMedia(mediaCardHTML(im), im.url));
+        return `<li>${renderInline(esc(t))}</li>`;
+      }).join("")}</ul>`;
     } else if (b.type === "ol") {
-      html += `<ol>${b.items.map((it) => `<li>${renderInline(esc(it))}</li>`).join("")}</ol>`;
+      html += `<ol>${b.items.map((it) => {
+        const { t, imgs } = extractImgs(it);
+        imgs.forEach((im) => addMedia(mediaCardHTML(im), im.url));
+        return `<li>${renderInline(esc(t))}</li>`;
+      }).join("")}</ol>`;
     } else if (b.type === "quote") {
-      html += `<blockquote>${renderInline(esc(b.text))}</blockquote>`;
+      const { t, imgs } = extractImgs(b.text);
+      imgs.forEach((im) => addMedia(mediaCardHTML(im), im.url));
+      html += `<blockquote>${renderInline(esc(t))}</blockquote>`;
     } else {
-      html += b.text.split("\n").map((l) => `<p>${renderInline(esc(l))}</p>`).join("");
+      for (const l of b.text.split("\n")) {
+        const { t, imgs } = extractImgs(l);
+        imgs.forEach((im) => addMedia(mediaCardHTML(im), im.url));
+        html += `<p>${renderInline(esc(t))}</p>`;
+      }
     }
   }
-  flush();
+  if (media.length) html += `<div class="media-row">${media.join("")}</div>`;
   return html;
 }
 
